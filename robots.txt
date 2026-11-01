@@ -3,4 +3,4 @@ Allow: /
 Allow: /app-ads.txt
 Disallow: /mrmainra/
 
-Sitemap: https://mainragames.com/sitemap.xml
+Sitemap: https://mainragames.my.id/sitemap.xml

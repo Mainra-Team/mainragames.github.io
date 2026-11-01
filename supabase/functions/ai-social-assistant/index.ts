@@ -770,7 +770,7 @@ Sertakan call-to-action (CTA) yang jelas agar pembaca mendownload atau mencoba g
       const userPrompt = `Game: ${gameTitle || "Game Mainra Games"}
 Topik / Pesan: ${topic || "Pemberitahuan update game terbaru dan ajakan bermain"}
 Tone of voice: ${tone || "Antusias, ramah komunitas gamer, kasual"}
-Link Tujuan: ${targetLink || "https://mainragames.com"}
+Link Tujuan: ${targetLink || "https://mainragames.my.id"}
 ${customPrompt ? `Catatan Tambahan: ${customPrompt}` : ""}
 
 Keluarkan HANYA dokumen JSON dengan schema berikut:

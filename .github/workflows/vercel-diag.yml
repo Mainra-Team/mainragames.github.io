@@ -27,24 +27,24 @@ jobs:
 
           if [ "$ACT" = "dns-records" ]; then
             echo "== current DNS records =="
-            api "/v4/domains/mainragames.com/records?teamId=$TEAM&limit=50" | jq -r '.records[] | "\(.id) \(.type) \(.name // "@") -> \(.value)"'
+            api "/v4/domains/mainragames.my.id/records?teamId=$TEAM&limit=50" | jq -r '.records[] | "\(.id) \(.type) \(.name // "@") -> \(.value)"'
           fi
 
           if [ "$ACT" = "fix-alias" ]; then
             echo "== delete legacy ALIAS records (apex + wildcard) =="
-            api "/v4/domains/mainragames.com/records?teamId=$TEAM&limit=50" > recs.json
+            api "/v4/domains/mainragames.my.id/records?teamId=$TEAM&limit=50" > recs.json
             for RID in $(jq -r '.records[] | select(.type=="ALIAS") | .id' recs.json); do
               CODE=$(curl -s -o r.json -w '%{http_code}' -X DELETE -H "$H" \
-                "https://api.vercel.com/v4/domains/mainragames.com/records/$RID?teamId=$TEAM")
+                "https://api.vercel.com/v4/domains/mainragames.my.id/records/$RID?teamId=$TEAM")
               echo "delete $RID -> $CODE $(head -c 150 r.json)"
             done
             echo "== remaining records =="
-            api "/v4/domains/mainragames.com/records?teamId=$TEAM&limit=50" | jq -r '.records[] | "\(.type) \(.name // "@") -> \(.value)"'
+            api "/v4/domains/mainragames.my.id/records?teamId=$TEAM&limit=50" | jq -r '.records[] | "\(.type) \(.name // "@") -> \(.value)"'
           fi
 
           if [ "$ACT" = "rollback-alias" ]; then
             echo "== rollback: re-attach domains to deployment dpl_5AGTRw5XZbzmsTWNJCAn1X43wRrA =="
-            for D in mainragames.com www.mainragames.com; do
+            for D in mainragames.my.id www.mainragames.my.id; do
               CODE=$(curl -s -o r.json -w '%{http_code}' -X POST -H "$H" -H 'Content-Type: application/json' \
                 -d "{\"name\":\"$D\"}" \
                 "https://api.vercel.com/v13/deployments/dpl_5AGTRw5XZbzmsTWNJCAn1X43wRrA/aliases?teamId=$TEAM")

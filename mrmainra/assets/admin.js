@@ -2567,7 +2567,7 @@
                     previewSubtitle.textContent = '@MainraGames · Just now';
                 } else if (activePlatform === 'threads') {
                     previewAuthorName.textContent = 'mainragames';
-                    previewSubtitle.textContent = 'mainragames.com · Just now';
+                    previewSubtitle.textContent = 'mainragames.my.id · Just now';
                 } else if (activePlatform === 'instagram') {
                     previewAuthorName.textContent = 'mainragames';
                     previewSubtitle.textContent = 'Sponsored / Official Post';
@@ -2651,7 +2651,7 @@
                 var tmpl = btn.dataset.tmpl;
                 var contentInput = $('#postContent');
                 var titleInput = $('#postTitle');
-                var link = $('#postLink').value.trim() || 'https://mainragames.com';
+                var link = $('#postLink').value.trim() || 'https://mainragames.my.id';
                 var gameTitle = titleInput.value.replace('Update Terbaru: ', '').trim() || 'Game Mainra Games';
 
                 if (tmpl === 'update') {
@@ -2999,7 +2999,7 @@
                         client_gemini_key: apiKey,
                         tone: tone,
                         gameTitle: titleVal || 'Game Mainra Games',
-                        targetLink: linkVal || 'https://mainragames.com',
+                        targetLink: linkVal || 'https://mainragames.my.id',
                         customPrompt: customPrompt
                     }
                 }).catch(function (e) { return { error: e }; });

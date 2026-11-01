@@ -50,11 +50,11 @@ Website Mainra Games menampilkan koleksi game dari Mainra Team. Website ini stat
 - `sellers.json` — Referensi seller lokal dengan publisher ID AdMob.
 - `sitemap.xml` — Daftar URL untuk crawler mesin pencari.
 - `robots.txt` — Aturan crawl (mengizinkan `/`, termasuk `/app-ads.txt`).
-- `CNAME` — Domain kustom GitHub Pages (`mainragames.com`).
+- `CNAME` — Domain kustom GitHub Pages (`mainragames.my.id`).
 - `.github/workflows/` — Workflow CI: `scheduled-sync.yml` (test + sync terjadwal) dan `vercel-diag.yml` (diagnostik).
 
 ## Cara Kerja (CMS)
-1. **Sumber kebenaran data game adalah Supabase** (project `mainragames.com`, table `games`, `game_reviews`, `site_settings`, `admin_users`).
+1. **Sumber kebenaran data game adalah Supabase** (project `mainragames.my.id`, table `games`, `game_reviews`, `site_settings`, `admin_users`).
 2. Halaman publik membaca langsung dari Supabase via publishable key; bila gagal/offline, fallback ke `Assets/data/games-data.json`.
 3. GitHub Actions dua kali sehari (`scheduled-sync.yml`, `cron: '0 0,12 * * *'` = 00:00 & 12:00 UTC / 07:00 & 19:00 WIB). Job `test` menjalankan `npm test` dari folder `tools` lebih dulu; job `sync` (butuh job `test` lulus) lalu: scrape Play Store → mirror game baru ke Supabase (insert-only) → tarik konten terbaru dari Supabase untuk membangun ulang `games-data.json` → commit bila berubah.
 4. Dashboard admin (`/mrmainra/`) dipakai untuk edit game, atur featured/highlight, dan membalas review. akses dibatasi RLS: hanya user yang terdaftar di `public.admin_users`.
@@ -75,7 +75,7 @@ Website Mainra Games menampilkan koleksi game dari Mainra Team. Website ini stat
 
    > Setelah `IAP_VERIFY_SECRET` di-set, deploy ulang `verify-purchase`, kalau tidak semua verifikasi pembelian akan gagal dengan HTTP 503.
 3. Deploy ulang Edge Functions bila diubah. Ulangi `supabase functions deploy <nama-fungsi> --no-verify-jwt` untuk **setiap folder** di `supabase/functions/` (14 fungsi): `sync-playstore`, `sync-reviews`, `sync-tracks`, `sync-voided-purchases`, `sync-inappproducts`, `sync-store-listings`, `sync-vitals`, `sync-conversions`, `verify-purchase`, `upload-image`, `process-review-queue`, `sync-buffer`, `ai-social-assistant`, `manage-admins`.
-4. Dashboard: buka `https://mainragames.github.io/mrmainra/` (atau `https://mainragames.com/mrmainra/` setelah deploy) dan login.
+4. Dashboard: buka `https://mainragames.github.io/mrmainra/` (atau `https://mainragames.my.id/mrmainra/` setelah deploy) dan login.
 
 ## AdMob sellers.json dan app-ads.txt
 
@@ -91,7 +91,7 @@ Agar informasi seller muncul transparan di file Google:
 
 1. Buka AdMob → **Settings** → **Account**.
 2. Pada **Seller information (sellers.json)**, pilih **Transparent** lalu simpan.
-3. Tambahkan `mainragames.com` sebagai business domain di AdMob hanya setelah domain tersebut diverifikasi. Domain tidak boleh menggunakan `https://`, `www`, subdomain, atau trailing slash.
+3. Tambahkan `mainragames.my.id` sebagai business domain di AdMob hanya setelah domain tersebut diverifikasi. Domain tidak boleh menggunakan `https://`, `www`, subdomain, atau trailing slash.
 4. Pastikan nama seller yang tampil di AdMob sama persis dengan nama pada payments profile AdMob. File repository hanya referensi lokal (namanya `Faris Miqdad Al Barro'`) — jangan mengubah file itu sebagai pengganti pengaturan di AdMob.
 5. Tunggu hingga 7 hari, lalu cari `pub-5867723400368399` pada file sellers.json Google untuk memverifikasi hasilnya.
 
