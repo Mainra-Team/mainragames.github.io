@@ -3,4 +3,10 @@ Allow: /
 Allow: /app-ads.txt
 Disallow: /mrmainra/
 
+User-agent: Mediapartners-Google
+Allow: /app-ads.txt
+
+User-agent: Googlebot
+Allow: /app-ads.txt
+
 Sitemap: https://mainragames.my.id/sitemap.xml
