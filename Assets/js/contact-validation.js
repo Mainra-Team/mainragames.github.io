@@ -18,12 +18,12 @@
 })(typeof self !== 'undefined' ? self : this, function () {
     'use strict';
 
-    var EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+    var EMAIL_PATTERN = /^[A-Za-z0-9._%+-]+@[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)+$/;
 
     /**
      * @returns {{valid: boolean, honeypot?: boolean, error?: string, value?: object}}
      *   `honeypot: true` means the submission looked like a bot: the caller must
-     *   show a fake success and never write anything.
+     *   show an honest rejection and never write anything.
      */
     function validateContactMessage(payload) {
         if (!payload) return { valid: false, error: 'Data pesan tidak lengkap.' };
@@ -31,7 +31,7 @@
         var name = String(payload.name || '').trim();
         var email = String(payload.email || '').trim();
         var subject = String(payload.subject || '').trim();
-        var message = String(payload.message || '').trim();
+        var message = String(payload.message || '').replace(/\r\n?/g,'\n').trim();
         var honeypot = String(payload.website_hp || '').trim();
 
         // Anti-bot honeypot: a real user never sees this field, let alone fills it.
@@ -42,7 +42,7 @@
         if (!name || name.length > 100) {
             return { valid: false, error: 'Mohon isi nama Anda (maksimal 100 karakter).' };
         }
-        if (!email || email.length > 120 || !EMAIL_PATTERN.test(email)) {
+        if (!email || email.length > 120 || !EMAIL_PATTERN.test(email) || email.includes('..')) {
             return { valid: false, error: 'Mohon isi alamat email yang valid (maksimal 120 karakter).' };
         }
         if (subject.length > 200) {
@@ -52,6 +52,10 @@
             return { valid: false, error: 'Mohon isi pesan Anda (maksimal 3000 karakter).' };
         }
 
+        const controls = /[\x00-\x1f\x7f-\x9f]/;
+        if (controls.test(name)||controls.test(email)||controls.test(subject)||controls.test(message.replace(/[\n\t]/g,''))) {
+            return {valid:false,error:'Mohon hapus karakter kontrol yang tidak valid.'};
+        }
         return {
             valid: true,
             value: { name: name, email: email, subject: subject, message: message },

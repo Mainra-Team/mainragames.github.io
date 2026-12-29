@@ -16,46 +16,36 @@ class GamesLoader {
     }
 
     async loadGames() {
-        // Primary source: Supabase CMS data (with 4-second timeout to prevent blocking), fallback: static JSON.
+        // The deployed JSON is authoritative until a reviewed projection writer exists.
+        // Candidate projection is usable only if it equals the deployed canonical snapshot.
+        const catalog = window.MainraPublicCatalog;
+        let fallback = null;
         try {
-            if (window.supabaseClient) {
-                const fetchPromise = Promise.all([
-                    window.supabaseClient.from('games').select('*').order('sort_order', { ascending: true }).order('title'),
-                    window.supabaseClient.from('site_settings').select('value').eq('key', 'highlight').maybeSingle()
+            const response = await fetch('Assets/data/games-data.json', { redirect: 'error', cache: 'no-store' });
+            if (!response.ok) throw new Error('Static catalog unavailable');
+            fallback = catalog.validateSnapshot(await response.json());
+        } catch (_) {
+            console.warn('Static catalog unavailable; not using an unverified stale projection.');
+        }
+
+        let projection = null;
+        const config = {url:window.SUPABASE_URL,key:window.SUPABASE_ANON_KEY,mode:window.MAINRA_CATALOG_MODE};
+        if (fallback && catalog.enabled(config)) {
+            const controller = new AbortController();
+            let timer;
+            try {
+                projection = await Promise.race([
+                    catalog.loadProjection(config,controller.signal),
+                    new Promise((_,reject)=>{timer=setTimeout(()=>{controller.abort();reject(Error('Catalog timeout'));},4000);})
                 ]);
-
-                // Timeout fallback after 4s in case of degraded network
-                const timeoutPromise = new Promise((_, reject) =>
-                    setTimeout(() => reject(new Error('Supabase request timeout')), 4000)
-                );
-
-                const [gamesRes, settingsRes] = await Promise.race([fetchPromise, timeoutPromise]);
-                if (!gamesRes.error && Array.isArray(gamesRes.data) && gamesRes.data.length > 0) {
-                    this.games = gamesRes.data;
-                    this.highlight = (settingsRes && !settingsRes.error && settingsRes.data && settingsRes.data.value) || null;
-                    return;
-                }
-                if (gamesRes.error) console.warn('Supabase games unavailable, falling back to JSON:', gamesRes.error.message);
-            }
-        } catch (error) {
-            console.warn('Supabase load failed or timed out, falling back to JSON:', error);
+            } catch (_) {
+                console.warn('Candidate projection unavailable; using deployed static catalog.');
+            } finally {clearTimeout(timer);}
         }
-
-        // Fallback ke file JSON
-        try {
-            const response = await fetch('Assets/data/games-data.json');
-            if (!response.ok) { throw new Error(`Failed to load games data: ${response.status}`); }
-            const data = await response.json();
-            this.games = data.games || [];
-            this.highlight = data.highlight || null;
-        } catch (error) {
-            console.error('Error loading games from JSON:', error);
-
-            // Never invent game data when the source fails.
-            this.games = [];
-            this.highlight = null;
-            this.loadError = true;
-        }
+        const result = catalog.chooseSnapshot(fallback,projection);
+        this.games = result ? result.games : [];
+        this.highlight = result ? result.highlight : null;
+        this.loadError = !result;
     }
 
     safeUrl(value, allowedHosts = []) {
@@ -469,37 +459,7 @@ class GamesLoader {
         modal.querySelector('#closePublicModalFootBtn').onclick = closeModal;
         modal.onclick = (e) => { if (e.target === modal) modal.close(); };
 
-        // Fetch In-App Products for this game from Supabase
-        const iapListContainer = modal.querySelector('#publicIapItemsList');
-        try {
-            if (window.supabaseClient) {
-                const { data: iaps, error } = await window.supabaseClient
-                    .from('game_inapp_products')
-                    .select('title,description,formatted_price,currency,price_micros,purchase_type')
-                    .eq('game_id', game.id)
-                    .eq('status', 'active');
-
-                if (!error && Array.isArray(iaps) && iaps.length > 0) {
-                    iapListContainer.innerHTML = `
-                        <div style="display:grid;grid-template-columns:1fr;gap:.6rem;max-height:220px;overflow-y:auto;padding-right:.3rem">
-                            ${iaps.map(item => `
-                                <div style="background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.07);border-radius:8px;padding:.7rem .9rem;display:flex;justify-content:space-between;align-items:center;gap:.8rem">
-                                    <div>
-                                        <strong style="color:#f8fafc;font-size:.9rem">${this.escapeHtml(item.title)}</strong>
-                                        <div style="font-size:.78rem;color:#94a3b8;margin-top:.15rem">${this.escapeHtml(item.description || (item.purchase_type === 'managedUser' ? 'Item dalam game' : 'Langganan berkala'))}</div>
-                                    </div>
-                                    <span style="color:#f59e0b;font-weight:700;font-size:.95rem;white-space:nowrap">${this.escapeHtml(item.formatted_price || 'Tersedia')}</span>
-                                </div>
-                            `).join('')}
-                        </div>
-                    `;
-                    return;
-                }
-            }
-            iapListContainer.innerHTML = '<div style="font-size:.84rem;color:#94a3b8;font-style:italic">Tidak ada item In-App Purchase khusus atau game ini 100% gratis dimainkan! 🎮</div>';
-        } catch (_) {
-            iapListContainer.innerHTML = '<div style="font-size:.84rem;color:#94a3b8">Game gratis dimainkan langsung di Google Play.</div>';
-        }
+        // Private in-app purchase data is not a public catalog field.
     }
 
     formatDate(dateStr) {

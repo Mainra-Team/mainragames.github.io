@@ -100,7 +100,7 @@ test('private gate checks per feed, no credentials leaked, never starts held or 
 });
 test('workflow limits publishing to main with no forced/rebased snapshots, public stage independent, no browser install scripts',()=>{
     const wf=fs.readFileSync(fileURLToPath(new URL('../../.github/workflows/scheduled-sync.yml',import.meta.url)),'utf8');
-    assert.match(wf,/fail-fast: false/);assert.match(wf,/git push origin HEAD:refs\/heads\/main/);
+    assert.doesNotMatch(wf,/secrets\.|scheduled-feed\.js|scheduled-catalog\.js mirror/);assert.doesNotMatch(wf,/contents:\s*write|git push|git commit/);
     assert.doesNotMatch(wf,/git pull|git push --force|git rebase|--allow-temporary-play-edit/);
     assert.match(wf,/if: github.ref == 'refs\/heads\/main'/);assert.match(wf,/permissions:\s+contents: read/);
 });

@@ -140,15 +140,8 @@ async function main() {
         const rows = await discover();
         fs.writeFileSync(file,JSON.stringify(rows),{flag:'wx'});
         summary('Public Google Play: '+rows.length+' verified Mainra listings.');
-    } else if (mode === 'mirror') {
-        await mirror(file,publicConfig());
-    } else if (mode === 'export') {
-        const baseline = readJson(dataFile);
-        const play = fs.existsSync(file) ? validateGames(readJson(file)) : null;
-        const result = await makeExport({baseline,play,readCms:()=>fromCms(publicConfig())});
-        if (!same(baseline,result.data)) writeGamesData(dataFile,result.data);
-        summary(result.message + ' '+result.data.games.length+' games.');
-        if (process.env.GITHUB_OUTPUT) fs.appendFileSync(process.env.GITHUB_OUTPUT,'degraded='+result.degraded+'\n');
+    } else if (mode === 'mirror' || mode === 'export') {
+        throw new Error('Historical CMS mirror/export held during candidate cutover. Use public-only static export in tools/cutover/sync-static-catalog.cjs.');
     } else throw new Error('Unknown catalog mode');
 }
 if (require.main === module) main().catch(err=>{ console.error(err.message); process.exitCode=1; });
