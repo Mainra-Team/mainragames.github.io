@@ -27,7 +27,7 @@ test('assertOkResponse throws on a failed request instead of returning undefined
     (err) => {
       assert.match(err.message, /games/);
       assert.match(err.message, /401/);
-      assert.match(err.message, /Invalid API key/);
+      assert.doesNotMatch(err.message, /Invalid API key/);
       return true;
     },
   );

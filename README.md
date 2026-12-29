@@ -56,9 +56,9 @@ Website Mainra Games menampilkan koleksi game dari Mainra Team. Website ini stat
 ## Cara Kerja (CMS)
 1. **Sumber kebenaran data game adalah Supabase** (project `mainragames.my.id`, table `games`, `game_reviews`, `site_settings`, `admin_users`).
 2. Halaman publik membaca langsung dari Supabase via publishable key; bila gagal/offline, fallback ke `Assets/data/games-data.json`.
-3. GitHub Actions dua kali sehari (`scheduled-sync.yml`, `cron: '0 0,12 * * *'` = 00:00 & 12:00 UTC / 07:00 & 19:00 WIB). Job `test` menjalankan `npm test` dari folder `tools` lebih dulu; job `sync` (butuh job `test` lulus) lalu: scrape Play Store → mirror game baru ke Supabase (insert-only) → tarik konten terbaru dari Supabase untuk membangun ulang `games-data.json` → commit bila berubah.
-4. Dashboard admin (`/mrmainra/`) dipakai untuk edit game, atur featured/highlight, dan membalas review. akses dibatasi RLS: hanya user yang terdaftar di `public.admin_users`.
-5. Balasan review untuk game Play Store disimpan sebagai draft di `game_reviews.reply_text`; job sync (Actions atau tombol Fetch) mem-posting-nya ke Google Play via Play Developer API bila `GOOGLE_SERVICE_ACCOUNT_JSON` diset.
+3. Workflow berjadwal pukul 07:00 dan 19:00 WIB. Katalog publik dan setiap feed privat terpisah: satu sumber gagal tidak membatalkan yang lain. Katalog memakai CMS publik bila lengkap, mempertahankan entri lama yang hilang, lalu menambahkan penemuan Play milik Mainra. Saat CMS tidak bisa dibaca, urutan, data, dan highlight lama tetap utuh. Tidak ada timestamp buatan untuk membuat data lama terlihat baru.
+4. Hanya tindakan **kirim satu balasan** oleh admin di dashboard yang boleh memublikasikan balasan. Fetch/import, cron, dan penambahan kredensial tidak bermakna persetujuan mengirim draft. Worker lama harus dinonaktifkan di layanan produksi, bukan hanya di GitHub.
+5. Lihat [runbook](tools/SCHEDULED-SYNC.md) untuk mode uji publik, batas sumber data, dan urutan pemulihan CMS/worker yang aman.
 
 ## Setup Admin & Supabase
 1. **Grant admin**: login Supabase → Authentication → tambahkan user, lalu jalankan:
@@ -69,9 +69,9 @@ Website Mainra Games menampilkan koleksi game dari Mainra Team. Website ini stat
 2. **Secrets GitHub Actions** (Settings → Secrets and variables → Actions):
    - `SUPABASE_URL` = `https://mjuzjvyatunjmgaiqtdv.supabase.co`
    - `SUPABASE_SECRET_KEY` = service role key (`sb_secret_…` / legacy `service_role`) — **jangan pernah** ditulis ke file repo.
-   - `GOOGLE_SERVICE_ACCOUNT_JSON` (opsional, untuk auto-post reply): JSON service account dari Google Cloud yang di-invite di Play Console dengan permission "Reply to reviews" lalu: `supabase secrets set GOOGLE_SERVICE_ACCOUNT_JSON=...` untuk Edge Function juga.
+   - `GOOGLE_SERVICE_ACCOUNT_JSON` hanya untuk feed privat yang diizinkan. Tidak dibutuhkan untuk katalog publik dan tidak mengizinkan pengiriman draft. Gunakan identitas dengan izin minimum; jangan memberikan akses Reply untuk sekadar membaca ulasan.
    - `IAP_VERIFY_SECRET` (**wajib** untuk Edge Function `verify-purchase`): fungsi ini *fail-closed* — bila secret belum di-set, semua request dibalas **HTTP 503** dan verifikasi pembelian berhenti total. Set sebelum deploy: `supabase secrets set IAP_VERIFY_SECRET=...`.
-   - Worker `process-review-queue` **tidak butuh env tambahan**: shared secret-nya dibaca dari tabel `site_settings` baris `review_queue_secret`, yang dibuat otomatis oleh migrasi `0025`. Trigger `pg_net` mengirimkannya sebagai header `x-worker-secret`, dan permintaan tanpa secret yang cocok ditolak dengan HTTP 401.
+   - Worker `process-review-queue` yang baru tidak membaca atau mengubah antrean; endpoint menjawab bahwa pemrosesan telah dihentikan. Migrasi 0026 menghentikan cron/trigger terkait, tanpa menghapus pesan lama.
 
    > Setelah `IAP_VERIFY_SECRET` di-set, deploy ulang `verify-purchase`, kalau tidak semua verifikasi pembelian akan gagal dengan HTTP 503.
 3. Deploy ulang Edge Functions bila diubah. Ulangi `supabase functions deploy <nama-fungsi> --no-verify-jwt` untuk **setiap folder** di `supabase/functions/` (14 fungsi): `sync-playstore`, `sync-reviews`, `sync-tracks`, `sync-voided-purchases`, `sync-inappproducts`, `sync-store-listings`, `sync-vitals`, `sync-conversions`, `verify-purchase`, `upload-image`, `process-review-queue`, `sync-buffer`, `ai-social-assistant`, `manage-admins`.

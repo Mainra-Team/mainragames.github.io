@@ -1,5 +1,5 @@
 /**
- * Google Play Developer Reporting API (Android Vitals) ⇄ Supabase sync
+ * Google Play Developer Reporting API (Android Vitals) ? Supabase sync
  * Can be run manually or via GitHub Actions.
  *
  * Env vars:
@@ -10,11 +10,11 @@
  */
 const crypto = require('crypto');
 const { parseVitalsQueryResponse, assessVitalsHealth } = require('./vitals-utils');
-const { createSyncTally } = require('./http-utils.js');
+const { createSyncTally, assertOkResponse, assertGamePatch, requirePackageList, readGooglePages, SafeSyncError, safeFailure, parseServiceAccount } = require('./http-utils.js');
 
 function need(name) {
     const v = (process.env[name] || '').trim();
-    if (!v) throw new Error(`Missing env var ${name}`);
+    if (!v) throw new SafeSyncError(`Missing env var ${name}`);
     return v;
 }
 
@@ -40,36 +40,80 @@ async function getAccessToken(sa) {
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
         body: new URLSearchParams({ grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer', assertion: jwt })
     });
-    if (!res.ok) throw new Error(`Token exchange failed: ${res.status} ${await res.text()}`);
+    await assertOkResponse(res, 'Token exchange');
     const tok = await res.json();
+    if (!tok?.access_token || typeof tok.access_token !== 'string') throw new SafeSyncError('Google token response missing access_token');
     return tok.access_token;
 }
 
-async function queryMetric(token, packageName, metricType) {
-    const metricSetName = metricType === 'crashRate' ? 'crashRateMetricSet' : 'anrRateMetricSet';
-    const url = `https://playdeveloperreporting.googleapis.com/v1beta1/apps/${packageName}/${metricSetName}:query`;
-    const res = await fetch(url, {
+const METRIC_KEYS = {
+    crashRate: 'userPerceivedCrashRate28dUserWeighted',
+    anrRate: 'userPerceivedAnrRate28dUserWeighted'
+};
+
+function metricSetUrl(pkg, metricType) {
+    return `https://playdeveloperreporting.googleapis.com/v1beta1/apps/${encodeURIComponent(pkg)}/${metricType}MetricSet`;
+}
+
+async function getFreshEndDate(token, pkg, metricType) {
+    const res = await fetch(metricSetUrl(pkg, metricType), { headers: { Authorization: `Bearer ${token}` } });
+    await assertOkResponse(res, `${metricType} freshness query`);
+    const meta = await res.json();
+    const date = meta?.freshnessInfo?.freshness?.find(item => item.aggregationPeriod === 'DAILY')?.latestEndTime;
+    if (!date || !Number.isInteger(date.year) || !Number.isInteger(date.month) || !Number.isInteger(date.day)) {
+        throw new SafeSyncError(`${metricType}: daily freshness unavailable`);
+    }
+    const stamp = Date.UTC(date.year, date.month - 1, date.day);
+    const parsed = new Date(stamp);
+    if (parsed.getUTCDate() !== date.day || parsed.getUTCMonth() + 1 !== date.month || parsed.getUTCFullYear() !== date.year ||
+        stamp > Date.now() + 86400000 || stamp < Date.now() - 7 * 86400000) {
+        throw new SafeSyncError(`${metricType}: stale or invalid daily freshness; preserving prior metrics`);
+    }
+    return stamp;
+}
+
+function playDate(stamp) {
+    const d = new Date(stamp);
+    return { year: d.getUTCFullYear(), month: d.getUTCMonth() + 1, day: d.getUTCDate(),
+        timeZone: { id: 'America/Los_Angeles' } };
+}
+
+async function queryMetric(token, packageName, metricType, endDate) {
+    const metricKey = METRIC_KEYS[metricType];
+    const startTime = playDate(endDate - 86400000);
+    const res = await fetch(`${metricSetUrl(packageName, metricType)}:query`, {
         method: 'POST',
         headers: {
             Authorization: `Bearer ${token}`,
             'Content-Type': 'application/json'
         },
         body: JSON.stringify({
-            timelineSpec: { aggregationPeriod: 'DAILY' }
+            timelineSpec: { aggregationPeriod: 'DAILY', startTime, endTime: playDate(endDate) },
+            metrics: [metricKey, 'distinctUsers']
         })
     });
-    if (!res.ok) {
-        console.warn(`Query ${metricSetName} for ${packageName} failed: HTTP ${res.status}`);
-        return null;
+    await assertOkResponse(res, `${metricType} query`);
+    const raw = await res.json();
+    // Exactly one non-dimensional daily row is expected. Never translate
+    // suppressed/malformed/no-data responses into healthy zero rates.
+    const row = raw?.rows?.[0];
+    if (!Array.isArray(raw?.rows) || raw.rows.length !== 1 || raw.nextPageToken ||
+        row?.startTime?.year !== startTime.year || row.startTime.month !== startTime.month || row.startTime.day !== startTime.day) {
+        throw new SafeSyncError(`${metricType}: no complete daily snapshot for requested date`);
     }
-    return await res.json();
+    const info = parseVitalsQueryResponse(raw, metricKey);
+    if (!Number.isFinite(info.rate) || info.rate < 0 || info.rate > 1 ||
+        !Number.isFinite(info.distinctUsers) || info.distinctUsers <= 0) {
+        throw new SafeSyncError(`${metricType}: unavailable/invalid data; preserving prior metrics`);
+    }
+    return info;
 }
 
 async function main() {
     const url = need('SUPABASE_URL');
     const key = need('SUPABASE_SECRET_KEY');
     const saRaw = need('GOOGLE_SERVICE_ACCOUNT_JSON');
-    const sa = JSON.parse(saRaw);
+    const sa = parseServiceAccount(saRaw);
 
     console.log('Authenticating with Google Play Developer Reporting API (Vitals)...');
     const token = await getAccessToken(sa);
@@ -81,11 +125,12 @@ async function main() {
         const res = await fetch(`${url}/rest/v1/games?select=id,appId`, {
             headers: { apikey: key, Authorization: `Bearer ${key}` }
         });
-        if (!res.ok) throw new Error(`Fetch games failed: ${res.status} ${await res.text()}`);
+        await assertOkResponse(res, 'Fetch games');
         const rows = await res.json();
         packages = [...new Set(rows.map(g => g.appId || g.id).filter(Boolean))];
     }
 
+    packages = requirePackageList(packages);
     console.log(`Syncing Android Vitals for ${packages.length} game(s)...`);
     let count = 0;
 
@@ -93,11 +138,14 @@ async function main() {
     for (const pkg of packages) {
         tally.attempt();
         try {
-            const rawCrash = await queryMetric(token, pkg, 'crashRate');
-            const rawAnr = await queryMetric(token, pkg, 'anrRate');
-
-            const crashInfo = parseVitalsQueryResponse(rawCrash, 'crashRate');
-            const anrInfo = parseVitalsQueryResponse(rawAnr, 'anrRate');
+            // Use the same latest complete day for both metrics, with rolling
+            // 28-day user-perceived rates (Play's bad-behavior thresholds).
+            const date = Math.min(
+                await getFreshEndDate(token, pkg, 'crashRate'),
+                await getFreshEndDate(token, pkg, 'anrRate')
+            );
+            const crashInfo = await queryMetric(token, pkg, 'crashRate', date);
+            const anrInfo = await queryMetric(token, pkg, 'anrRate', date);
 
             const health = assessVitalsHealth(crashInfo.rate, anrInfo.rate);
 
@@ -126,24 +174,25 @@ async function main() {
                 body: JSON.stringify([row])
             });
 
-            if (upsertRes.ok) {
-                count++;
-                await fetch(`${url}/rest/v1/games?id=eq.${pkg}`, {
-                    method: 'PATCH',
-                    headers: {
-                        apikey: key,
-                        Authorization: `Bearer ${key}`,
-                        'Content-Type': 'application/json'
-                    },
-                    body: JSON.stringify({
-                        vitals_crash_rate: crashInfo.rate,
-                        vitals_anr_rate: anrInfo.rate,
-                        vitals_health_status: health.status
-                    })
-                });
-            }
+            await assertOkResponse(upsertRes, 'Vitals upsert');
+            const patchRes = await fetch(`${url}/rest/v1/games?id=eq.${encodeURIComponent(pkg)}`, {
+                method: 'PATCH',
+                headers: {
+                    apikey: key,
+                    Authorization: `Bearer ${key}`,
+                    'Content-Type': 'application/json',
+                    Prefer: 'return=representation'
+                },
+                body: JSON.stringify({
+                    vitals_crash_rate: crashInfo.rate,
+                    vitals_anr_rate: anrInfo.rate,
+                    vitals_health_status: health.status
+                })
+            });
+            await assertGamePatch(patchRes, pkg);
+            count++;
         } catch (err) {
-            console.warn(`Error syncing vitals for ${pkg}: ${err.message}`);
+            console.warn(`Error syncing vitals for ${pkg}: ${safeFailure(err)}`);
             tally.failure();
         }
     }
@@ -156,7 +205,9 @@ async function main() {
 
 if (require.main === module) {
     main().catch(err => {
-        console.error('Fatal error in sync-playstore-vitals:', err);
+        console.error('Fatal error in sync-playstore-vitals:', safeFailure(err));
         process.exit(1);
     });
 }
+
+module.exports = { main, getFreshEndDate, queryMetric, playDate };

@@ -1,5 +1,5 @@
 /**
- * Google Play Voided Purchases ⇄ Supabase sync (cancellations, refunds, chargebacks).
+ * Google Play Voided Purchases ? Supabase sync (cancellations, refunds, chargebacks).
  * Can be run manually or via GitHub Actions.
  *
  * Env vars:
@@ -10,11 +10,11 @@
  */
 const crypto = require('crypto');
 const { mapVoidedPurchase, summarizeVoidedPurchases } = require('./voided-purchases-utils');
-const { createSyncTally } = require('./http-utils.js');
+const { createSyncTally, assertOkResponse, assertGamePatch, requirePackageList, readGooglePages, SafeSyncError, safeFailure, parseServiceAccount } = require('./http-utils.js');
 
 function need(name) {
     const v = (process.env[name] || '').trim();
-    if (!v) throw new Error(`Missing env var ${name}`);
+    if (!v) throw new SafeSyncError(`Missing env var ${name}`);
     return v;
 }
 
@@ -40,30 +40,30 @@ async function getAccessToken(sa) {
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
         body: new URLSearchParams({ grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer', assertion: jwt })
     });
-    if (!res.ok) throw new Error(`Token exchange failed: ${res.status} ${await res.text()}`);
+    await assertOkResponse(res, 'Token exchange');
     const tok = await res.json();
+    if (!tok?.access_token || typeof tok.access_token !== 'string') throw new SafeSyncError('Google token response missing access_token');
     return tok.access_token;
 }
 
 async function fetchVoidedPurchases(token, packageName) {
     const url = `https://androidpublisher.googleapis.com/androidpublisher/v3/applications/${packageName}/purchases/voidedpurchases?maxResults=1000&type=1`;
-    const res = await fetch(url, {
-        headers: { Authorization: `Bearer ${token}` }
-    });
-    if (!res.ok) {
-        const errTxt = await res.text();
-        throw new Error(`Google API ${packageName} error (${res.status}): ${errTxt}`);
+    const items = await readGooglePages(url, token, 'voidedPurchases', 'voided-purchases');
+    const ids = new Set();
+    for (const raw of items) {
+        if (!raw?.orderId || typeof raw.orderId !== 'string' || !raw.purchaseToken || ids.has(raw.orderId)) {
+            throw new SafeSyncError('Invalid or duplicate orderId in voided-purchases response; no rows written');
+        }
+        ids.add(raw.orderId);
     }
-    const data = await res.json();
-    const items = (data && data.voidedPurchases) || [];
-    return items.map(raw => mapVoidedPurchase(raw, packageName)).filter(Boolean);
+    return items.map(raw => mapVoidedPurchase(raw, packageName));
 }
 
 async function main() {
     const url = need('SUPABASE_URL');
     const key = need('SUPABASE_SECRET_KEY');
     const saRaw = need('GOOGLE_SERVICE_ACCOUNT_JSON');
-    const sa = JSON.parse(saRaw);
+    const sa = parseServiceAccount(saRaw);
 
     console.log('Authenticating with Google Play Developer API (voided purchases)...');
     const token = await getAccessToken(sa);
@@ -75,11 +75,12 @@ async function main() {
         const res = await fetch(`${url}/rest/v1/games?select=id,appId`, {
             headers: { apikey: key, Authorization: `Bearer ${key}` }
         });
-        if (!res.ok) throw new Error(`Fetch games failed: ${res.status} ${await res.text()}`);
+        await assertOkResponse(res, 'Fetch games');
         const rows = await res.json();
         packages = [...new Set(rows.map(g => g.appId || g.id).filter(Boolean))];
     }
 
+    packages = requirePackageList(packages);
     console.log(`Checking voided purchases for ${packages.length} package(s)...`);
     const allRecords = [];
 
@@ -101,15 +102,12 @@ async function main() {
                     },
                     body: JSON.stringify(records)
                 });
-                if (!upsertRes.ok) {
-                    console.error(`  -> failed to upsert into Supabase: ${upsertRes.status} ${await upsertRes.text()}`);
-                } else {
-                    console.log(`  -> successfully synced ${records.length} record(s) to DB`);
-                    allRecords.push(...records);
-                }
+                await assertOkResponse(upsertRes, 'Supabase upsert');
+                console.log(`  -> successfully synced ${records.length} record(s) to DB`);
+                allRecords.push(...records);
             }
         } catch (err) {
-            console.warn(`  -> skipped/error for ${pkg}: ${err.message}`);
+            console.warn(`  -> skipped/error for ${pkg}: ${safeFailure(err)}`);
             tally.failure();
         }
     }
@@ -127,7 +125,9 @@ async function main() {
 
 if (require.main === module) {
     main().catch(err => {
-        console.error('Fatal error in sync-playstore-voided-purchases:', err);
+        console.error('Fatal error in sync-playstore-voided-purchases:', safeFailure(err));
         process.exit(1);
     });
 }
+
+module.exports = { main, fetchVoidedPurchases };

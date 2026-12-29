@@ -10,14 +10,14 @@
  * Behaviour:
  *   1. Fetch recent reviews per package (reviews.list)
  *   2. Upsert into game_reviews (preserves admin reply drafts)
- *   3. Push pending admin replies to Google Play (reviews.reply, max 1 reply per review)
+ *   3. Import only. Never publish queued or saved replies.
  */
 const crypto = require('crypto');
-const { assertOkResponse } = require('./http-utils.js');
+const { assertOkResponse, createSyncTally, SafeSyncError, safeFailure, parseServiceAccount, requirePackageList } = require('./http-utils.js');
 
 function need(name) {
     const v = (process.env[name] || '').trim();
-    if (!v) throw new Error(`Missing env var ${name}`);
+    if (!v) throw new SafeSyncError(`Missing env var ${name}`);
     return v;
 }
 
@@ -43,14 +43,14 @@ async function getAccessToken(sa) {
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
         body: new URLSearchParams({ grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer', assertion: jwt })
     });
-    if (!res.ok) throw new Error(`Token exchange failed: ${res.status} ${await res.text()}`);
+    await assertOkResponse(res, 'Token exchange');
     const tok = await res.json();
     return tok.access_token;
 }
 
 function mapReview(r, appId) {
-    const c = (r.comments && r.comments[0] && r.comments[0].userComment) || {};
-    const reply = (r.comments && r.comments[0] && r.comments[0].developerComment) || {};
+    const c = (r.comments || []).find(comment => comment.userComment)?.userComment || {};
+    const reply = (r.comments || []).find(comment => comment.developerComment)?.developerComment || {};
     const lm = (c.lastModified && (c.lastModified.seconds || c.lastModified.serverValue)) || null;
 
     let content = '';
@@ -107,21 +107,39 @@ function mapReview(r, appId) {
 async function listReviews(token, packageName) {
     const out = [];
     let pageToken = '';
-    do {
-        const qs = new URLSearchParams({ packageName, maxResults: '50' });
+    const seenTokens = new Set();
+    for (let page = 0; page < 12; page++) {
+        const qs = new URLSearchParams({ maxResults: '50' });
         if (pageToken) qs.set('token', pageToken);
-        const res = await fetch(`https://androidpublisher.googleapis.com/androidpublisher/v3/reviews?${qs}`, {
+        const res = await fetch(`https://androidpublisher.googleapis.com/androidpublisher/v3/applications/${encodeURIComponent(packageName)}/reviews?${qs}`, {
             headers: { Authorization: `Bearer ${token}` }
         });
         await assertOkResponse(res, `list reviews ${packageName}`);
         const data = await res.json();
-        out.push(...(data.reviews || []));
-        pageToken = (data.tokenPagination && data.tokenPagination.nextPageToken) || '';
-    } while (pageToken && out.length < 150);
-    return out;
+        if (!data || typeof data !== 'object' || Array.isArray(data) ||
+            (data.reviews !== undefined && !Array.isArray(data.reviews)) ||
+            (data.tokenPagination !== undefined && (!data.tokenPagination ||
+                typeof data.tokenPagination !== 'object' || Array.isArray(data.tokenPagination)))) {
+            throw new SafeSyncError('Invalid reviews response');
+        }
+        const reviews = data.reviews || [];
+        if (reviews.some(review => !review || typeof review.reviewId !== 'string' || !review.reviewId.trim())) {
+            throw new SafeSyncError('Invalid review identity');
+        }
+        const next = data.tokenPagination?.nextPageToken;
+        if (next !== undefined && typeof next !== 'string') throw new SafeSyncError('Invalid review pagination token');
+        if (next && seenTokens.has(next)) throw new SafeSyncError('Review pagination repeated a token');
+        out.push(...reviews.slice(0, 150 - out.length));
+        if (!next || out.length >= 150) return out;
+        seenTokens.add(next);
+        pageToken = next;
+    }
+    throw new SafeSyncError('Review pagination limit reached before completion');
 }
 
-async function supabase(cfg, table, rows, { onConflict, columns } = {}) {
+const resolutionHeader = ignore => ignore ? 'resolution=ignore-duplicates,return=minimal' : 'resolution=merge-duplicates,return=minimal';
+
+async function supabase(cfg, table, rows, { onConflict, columns, ignoreDuplicates = false } = {}) {
     const qs = new URLSearchParams();
     if (onConflict) qs.set('on_conflict', onConflict);
     if (columns) qs.set('columns', columns);
@@ -131,11 +149,11 @@ async function supabase(cfg, table, rows, { onConflict, columns } = {}) {
             apikey: cfg.key,
             Authorization: `Bearer ${cfg.key}`,
             'Content-Type': 'application/json',
-            Prefer: 'resolution=merge-duplicates,return=minimal'
+            Prefer: resolutionHeader(ignoreDuplicates)
         },
         body: JSON.stringify(rows)
     });
-    if (!res.ok) throw new Error(`${table} write failed: ${res.status} ${await res.text()}`);
+    await assertOkResponse(res, 'Supabase review write');
 }
 
 async function supabaseSelect(cfg, table, params) {
@@ -143,71 +161,79 @@ async function supabaseSelect(cfg, table, params) {
     const res = await fetch(`${cfg.url}/rest/v1/${table}?${qs}`, {
         headers: { apikey: cfg.key, Authorization: `Bearer ${cfg.key}` }
     });
-    if (!res.ok) throw new Error(`${table} read failed: ${res.status} ${await res.text()}`);
+    await assertOkResponse(res, 'Supabase review read');
     return res.json();
 }
 
-async function main() {
-    const cfg = { url: need('SUPABASE_URL').replace(/\/+$/, ''), key: need('SUPABASE_SECRET_KEY') };
-    const saRaw = (process.env.GOOGLE_SERVICE_ACCOUNT_JSON || '').trim();
-    if (!saRaw) {
-        console.log('GOOGLE_SERVICE_ACCOUNT_JSON not set — skipping review sync. Create a service account in Play Console (Users & permissions → grant "Reply to reviews") and add its JSON as a repo secret.');
-        return;
+/** Import only; never overwrite existing draft or sent reply fields. */
+async function importRows(cfg, rows) {
+    if (!rows.length) return;
+    const groups = new Map();
+    for (const row of rows) {
+        if (!row.review_id || !row.game_id) throw new SafeSyncError('Review missing identity');
+        const keys = Object.keys(row).sort().join(',');
+        if (!groups.has(keys)) groups.set(keys, []);
+        groups.get(keys).push(row);
     }
-    const sa = JSON.parse(saRaw);
-    const token = await getAccessToken(sa);
+    for (const [columns, group] of groups) {
+        // New reviews include already-published replies. Existing rows are untouched.
+        await supabase(cfg, 'game_reviews', group, {
+            onConflict: 'review_id', columns, ignoreDuplicates: true
+        });
+    }
+    const metadata = rows.map(({ reply_text, replySentAt, ...review }) => review);
+    await supabase(cfg, 'game_reviews', metadata, {
+        onConflict: 'review_id', columns: Object.keys(metadata[0]).join(',')
+    });
+    // Fill only a completely untouched reply slot. A concurrent admin draft
+    // cannot be overwritten because the DB filters atomically.
+    for (const row of rows.filter(row => row.reply_text && row.replySentAt)) {
+        const qs = new URLSearchParams({
+            review_id: 'eq.' + row.review_id, game_id: 'eq.' + row.game_id,
+            source: 'eq.playstore', reply_text: 'is.null',
+            reply_timestamp: 'is.null', replySentAt: 'is.null'
+        });
+        const res = await fetch(cfg.url + '/rest/v1/game_reviews?' + qs, {
+            method: 'PATCH',
+            headers: { apikey: cfg.key, Authorization: 'Bearer ' + cfg.key, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ reply_text: row.reply_text, replySentAt: row.replySentAt })
+        });
+        await assertOkResponse(res, 'import published reply');
+    }
+}
 
-    let packages = (process.env.PLAY_PACKAGE_NAMES || '')
-        .split(',').map(s => s.trim()).filter(Boolean);
+async function main({ accessToken = getAccessToken } = {}) {
+    const cfg = { url: need('SUPABASE_URL').replace(/\/+$/, ''), key: need('SUPABASE_SECRET_KEY') };
+    const sa = parseServiceAccount(need('GOOGLE_SERVICE_ACCOUNT_JSON'));
+    const token = await accessToken(sa);
+    let packages = (process.env.PLAY_PACKAGE_NAMES || '').split(',').map(s => s.trim()).filter(Boolean);
     if (packages.length === 0) {
         const games = await supabaseSelect(cfg, 'games', { select: 'appId' });
         packages = [...new Set(games.map(g => g.appId).filter(Boolean))];
     }
+    packages = requirePackageList(packages);
     console.log('Packages:', packages.join(', '));
-
     let fetched = 0;
+    const tally = createSyncTally('sync-reviews');
     for (const pkg of packages) {
-        const raw = await listReviews(token, pkg);
-        const rows = raw.map(r => mapReview(r, pkg));
-        if (rows.length === 0) continue;
-        // Upsert WITHOUT touching reply_* so admin drafts survive.
-        await supabase(cfg, 'game_reviews', rows, {
-            onConflict: 'review_id',
-            columns: 'review_id,game_id,author_name,content,star_rating,versionCode,device,review_timestamp,lang,source,synced_at'
-        });
-        fetched += rows.length;
-    }
-    console.log(`Fetched ${fetched} reviews.`);
-
-    // Push pending admin replies (Play allows exactly one reply per review).
-    const pending = await supabaseSelect(cfg, 'game_reviews', {
-        select: 'review_id,game_id,reply_text',
-        reply_text: 'not.is.null',
-        'replySentAt': 'is.null',
-        source: 'eq.playstore',
-        limit: '25'
-    });
-    for (const row of pending) {
-        const res = await fetch(
-            `https://androidpublisher.googleapis.com/androidpublisher/v3/applications/${row.game_id}/reviews/${row.review_id}:reply`,
-            {
-                method: 'PUT',
-                headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-                body: JSON.stringify({ replyText: row.reply_text })
-            }
-        );
-        if (res.ok) {
-            await supabase(cfg, 'game_reviews', [{ review_id: row.review_id, replySentAt: new Date().toISOString() }],
-                { onConflict: 'review_id', columns: 'review_id,replySentAt' });
-            console.log(`Posted reply to ${row.review_id}`);
-        } else {
-            console.error(`  reply ${row.review_id} failed: HTTP ${res.status} ${(await res.text()).slice(0, 200)}`);
+        tally.attempt();
+        try {
+            const raw = await listReviews(token, pkg);
+            const rows = raw.map(r => mapReview(r, pkg));
+            await importRows(cfg, rows);
+            fetched += rows.length;
+        } catch (err) {
+            console.error('Review sync failed for ' + pkg + ': ' + safeFailure(err));
+            tally.failure();
         }
     }
+    const result = tally.finish();
+    console.log('Fetched ' + fetched + ' reviews. No replies published.');
+    return result;
 }
 
 if (require.main === module) {
-    main().catch(err => { console.error('reviews sync failed:', err.message); process.exit(1); });
+    main().then(result => { process.exitCode = result.exitCode; }).catch(err => { console.error('reviews sync failed:', safeFailure(err)); process.exit(1); });
 }
 
-module.exports = { main, mapReview };
+module.exports = { main, mapReview, importRows, listReviews };

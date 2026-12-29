@@ -73,6 +73,56 @@
       "platform": "Android",
       "rating": null,
       "appId": "com.Mainra.GamePengenalanBinatang"
+    },
+    {
+      "id": "com.MainraGames.SpotItGarden",
+      "title": "Spot It! Garden",
+      "short_description": "Find the differences in 50 cozy puzzle levels with hints and local progress.",
+      "description": "Step into Spot It! Garden, a cozy spot-the-difference puzzle. Compare two illustrated scenes, look closely, and tap each detail that does not match.\n\nPlay 50 levels set in illustrated rooms and garden locations. Use hints when you need help and watch your hearts as you search for every difference.\n\nThis is a paid, ad-free game with no in-app purchases. Progress is stored on your device. The main puzzle game can be played offline. Google Play Games sign-in for achievements and gameplay analytics are optional; online features require an internet connection.\n\nDEVICE REQUIREMENTS\n- Android 8.0 (API 26) or later.\n- A device that supports 64-bit ARM apps (arm64-v8a).\n- OpenGL ES 3.1-compatible graphics.\n- Touchscreen controls.\n\nNo companion app or Mainra Games account is required to play the main game. Google Play Games features require a compatible Google account and Google Play services.",
+      "image": "https://play-lh.googleusercontent.com/JnXnmJQe2CN0yWKAnCjZ4NvlhDxe3gCvGSoTWTWp-xA0UwsUjLaDIhIazlp3zkQr1eVrNgTswdLHevvBGW9ZbQ",
+      "screenshots": [
+        "https://play-lh.googleusercontent.com/8NdVf6zeAgdBapks3hzl6pYWDnN8FJc3Cy8OUhRqFnycpsaQV3FRHZw1gxtmx95HEYI0xWU7DjlNLbUWU8SUVw",
+        "https://play-lh.googleusercontent.com/RGgiDQtpZxJgAn6GSMmwcidyGSiKqH-agvJuphFX1f30ajxScauc9N_pa8_eVmo9RrQvHOMTEK_vPpxWAnOTqAg",
+        "https://play-lh.googleusercontent.com/8h5mFfmJoNhsWD7n3OSphRvsuqEqaG9Y2qU_ZEQvlOgGfXxFVoHHASsYNBkkHlCsxHrdAP_2MYW7FtX6PpXu",
+        "https://play-lh.googleusercontent.com/tvkI2Pz04EkzTslJKQrH-khCXMNQbF4nbs6iPTcPDpswdSFWDOmJjC2m1l5z6kbGAspHfaZ7W3oOIMFcqkPx",
+        "https://play-lh.googleusercontent.com/5evcJQ4WKp6zZvkLXdD8Zs5EotWzvV-rsb7qI8cL9GQZ58BCE547B52v6KpbrsWJVLQK-HZw_BhxY1WBVTGT",
+        "https://play-lh.googleusercontent.com/5TvpcUflNjuB1T6znoxp28YhdHx63FcifvFkaJYh0F1upb7FjEVMCqLKgK2s568dPppsCLfVrtqEgoKXSGLvkw",
+        "https://play-lh.googleusercontent.com/SwUR7cEwK190uZ3sXj_BOuhLtDXrJWMwry7cb4cBb_M8vyGdBa6tDzTnDycHabaQ-e5ETcpeLR5syCKg7nMrJQ",
+        "https://play-lh.googleusercontent.com/9ccu5SufzhAd9N_r_ovSTkj3ANsqatRRbU2Hr_V6v43VpVST6LVQdRn52FJP3nMCXbl68z7txzZAdIRz77k7UQ"
+      ],
+      "playLink": "https://play.google.com/store/apps/details?id=com.MainraGames.SpotItGarden&hl=en&gl=us",
+      "category": "Puzzle",
+      "status": "Released",
+      "releaseDate": "2026-10-12",
+      "featured": false,
+      "platform": "Android",
+      "rating": null,
+      "appId": "com.MainraGames.SpotItGarden"
+    },
+    {
+      "id": "com.algaproduction.litterallydiving",
+      "title": "Litterally Diving",
+      "short_description": "Join Ally on a mission to clean the ocean from piles of trash!",
+      "description": "🌊 Litterally Diving\nClean the ocean, save the life!\n\nJoin Ally on a mission to clean the ocean from piles of trash! Use balloons to lift garbage to the surface, protect marine animals, and keep the ecosystem safe.\n\nCan you collect the most trash before your oxygen tank runs out?\n\n🎮 Gameplay\nApproach and pick up trash scattered in the sea\nRelease the trash if marine animals get entangled\nCollect as much as you can to achieve the highest score\nWatch out for your oxygen tank and don’t let it run out!\nBe careful, whales can appear suddenly!\n✨ Features\nFree diving with simple controls.\nUnique balloons as ocean-cleaning tools.\nScore system based on speed & precision.\nLight educational touch on the importance of protecting the ocean.",
+      "image": "https://play-lh.googleusercontent.com/TpDsELFVDDgeV8kKESshsrbXEvZ7-f_jZVRd5ZJo5wFHRv7wfBlwZcGY8pkvrj9AGs-YkKqauatnvtbIMy4kl00",
+      "screenshots": [
+        "https://play-lh.googleusercontent.com/36SJnSYfmNb0GeGx-EA7JUclpg-ciX_Dkpnf1-Fhi-ggFzl0uF0aROC69ut8whJk3U2PPB6DR9cscOnrpHw9aUQ",
+        "https://play-lh.googleusercontent.com/N9rqk_m8YfSpoEVjz0gYXYu9_PzoehxCi68jwpqVwZ5c3OocEvhPGzn7NR6h4YG_r3irjWSCcUbtRm1z1X7Te9E",
+        "https://play-lh.googleusercontent.com/t4pAu7nh_JzgPB42VGy7socGpcvxi1FHMUUP5j2W6c_n9cTA98mm8s1ULFv1RVfPOcnkKlY6uM4BOCFtHwdKfA",
+        "https://play-lh.googleusercontent.com/_H0t57-Yn-HVjqFSl5_PTEg7rPw2vnI4SjV4ZNOlaJHP9ktZI7vdsGcsnDPRNNYCCWrA95EK29jICAUNMBdztSM",
+        "https://play-lh.googleusercontent.com/vlI1F6VNwZORbETFiXnrOdgwRmP7scjhUY7TnyYcUuqkTSFq6AJ-Tp1U26fZmoR_FgnCanPRjGeaferdaBi3ZA",
+        "https://play-lh.googleusercontent.com/o2PE7WhJx-w89_VsphsyU4EPa0qo1TklSRxsTMJJAsFpbsSTRyY9JvFD3q_Ifl1bmiSKHe5dLtStA_8cWH2qiA",
+        "https://play-lh.googleusercontent.com/LJwTjFSif0hTeJBfZZaUaIMNKKmg9B64tn5jiTmadqrzuKJXEukwpI_u8l5C60DfMCd4b9TCHnUYKB_-xxNXT-c",
+        "https://play-lh.googleusercontent.com/CJ-HHkxyAs-2_G1y6oa3MmxqyzuuEoZxbAunZpEJc-gamtEBrqrTWUCgSVTvIbk-rSMZjDH6u07c3pwKWS2V_A"
+      ],
+      "playLink": "https://play.google.com/store/apps/details?id=com.algaproduction.litterallydiving&hl=en&gl=us",
+      "category": "Casual",
+      "status": "Released",
+      "releaseDate": "2026-10-01",
+      "featured": false,
+      "platform": "Android",
+      "rating": null,
+      "appId": "com.algaproduction.litterallydiving"
     }
   ],
   "highlight": {

@@ -1,145 +1,156 @@
 name: Scheduled Play Store & Supabase Sync
 
 on:
+  pull_request:
   schedule:
-    # Run twice daily: 00:00 and 12:00 UTC (07:00 and 19:00 WIB)
     - cron: '0 0,12 * * *'
-  workflow_dispatch: # Allows manual trigger from GitHub Actions UI
+  workflow_dispatch:
+    inputs:
+      scope:
+        description: Which sources to run
+        type: choice
+        options: [public-only, full]
+        default: public-only
+      publish:
+        description: Publish verified catalog changes to main
+        type: boolean
+        default: false
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
-  group: sync-playstore-cms
-  # The job writes to Supabase and pushes a commit: cancelling it mid-run can
-  # leave the CMS half-synced, so a newer run must wait its turn.
+  group: ${{ github.event_name == 'pull_request' && format('sync-playstore-pr-{0}', github.event.pull_request.number) || 'sync-playstore-cms' }}
   cancel-in-progress: false
 
 jobs:
   test:
     runs-on: ubuntu-latest
     timeout-minutes: 10
-
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          node-version: '20'
-          cache: 'npm'
-          cache-dependency-path: tools/package-lock.json
-
-      - name: Install dependencies
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24'
+      # Tests use Node built-ins and mocks only. An npm registry outage must not gate CMS export.
+      - run: node --test 'tests/*.test.mjs'
         working-directory: tools
-        env:
-          # The test suite never launches a browser, so skip the ~170 MB Chrome download.
-          PUPPETEER_SKIP_DOWNLOAD: 'true'
-        run: npm ci
 
-      - name: Run tools test suite
-        working-directory: tools
-        run: npm test
-
-  sync:
+  catalog:
+    name: Public catalog (independent of private feeds)
     needs: test
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
-
+    timeout-minutes: 15
+    permissions:
+      contents: write
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          token: ${{ secrets.GITHUB_TOKEN }}
-          fetch-depth: 1
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
-          node-version: '20'
-          cache: 'npm'
-          cache-dependency-path: tools/package-lock.json
+          node-version: '24'
 
-      - name: Install dependencies
+      # CMS export uses only Node built-ins; a failed scraper install must not block it.
+      - id: deps
+        timeout-minutes: 3
+        continue-on-error: true
         working-directory: tools
-        run: npm ci
-
-      - name: Update games catalog from Google Play Store
-        working-directory: tools
-        run: npm run update-games
-
-      - name: Sync games catalog to Supabase CMS
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Discover public listings (no private credentials)
+        id: play
+        if: steps.deps.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 4
+        run: node tools/scheduled-catalog.js discover "$RUNNER_TEMP/discovery-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.json"
+      - name: Mirror fresh discoveries (insert only)
+        id: mirror
+        if: steps.play.outcome == 'success' && (github.event_name == 'schedule' || inputs.scope == 'full')
+        continue-on-error: true
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_SECRET_KEY }}
-        run: node tools/sync-supabase.js
-
-      - name: Sync Play Store reviews & post pending admin replies
+        run: node tools/scheduled-catalog.js mirror "$RUNNER_TEMP/discovery-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.json"
+      - name: Export verified CMS snapshot or preserve curated offline fallback
+        id: catalog
+        run: node tools/scheduled-catalog.js export "$RUNNER_TEMP/discovery-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.json"
+      - name: Publish only the catalog, fast-forward only
+        if: github.event_name == 'schedule' || inputs.publish == true
         env:
-          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
-          SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_SECRET_KEY }}
-          GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
-        run: node tools/sync-playstore-reviews.js
-
-      - name: Sync Play Store tracks & staged rollout status
-        env:
-          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
-          SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_SECRET_KEY }}
-          GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
-        run: node tools/sync-playstore-tracks.js
-
-      - name: Sync Play Store voided purchases & refund monitoring
-        env:
-          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
-          SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_SECRET_KEY }}
-          GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
-        run: node tools/sync-playstore-voided-purchases.js
-
-      - name: Sync Play Store In-App Products (IAP) catalog
-        env:
-          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
-          SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_SECRET_KEY }}
-          GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
-        run: node tools/sync-playstore-inappproducts.js
-
-      - name: Sync Play Store Multi-Language Listings
-        env:
-          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
-          SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_SECRET_KEY }}
-          GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
-        run: node tools/sync-playstore-listings.js
-
-      - name: Sync Android Vitals (Crash & ANR Rate)
-        env:
-          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
-          SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_SECRET_KEY }}
-          GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
-        run: node tools/sync-playstore-vitals.js
-
-      - name: Sync Store Listing Conversions & Acquisition Funnel
-        env:
-          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
-          SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_SECRET_KEY }}
-          GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
-        run: node tools/sync-playstore-conversions.js
-
-      - name: Rebuild fallback games-data.json from Supabase CMS
-        env:
-          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
-          SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_SECRET_KEY }}
-        run: node tools/pull-supabase.js
-
-      - name: Commit & push updated games-data.json if changed
+          GH_TOKEN: ${{ github.token }}
         run: |
-          git config --local user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git config --local user.name "github-actions[bot]"
-          if [ -n "$(git status --porcelain Assets/data/games-data.json)" ]; then
-            git add Assets/data/games-data.json
-            git commit -m "chore(sync): auto-sync games & reviews from Play Store [skip ci]"
-            git pull --rebase --autostash origin main
-            git push origin main
-            echo "Changes committed and pushed."
-          else
-            echo "No changes detected in Assets/data/games-data.json."
+          set -euo pipefail
+          file=Assets/data/games-data.json
+          if git diff --quiet -- "$file"; then
+            echo 'Catalog unchanged.' >> "$GITHUB_STEP_SUMMARY"
+            exit 0
           fi
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git config user.name "github-actions[bot]"
+          git add -- "$file"
+          git commit --only -m "chore(sync): update public game catalog" -- "$file"
+          gh auth setup-git --hostname github.com
+          # Never rebase an old snapshot over an editor's newer main. Retry fresh next run.
+          git push origin HEAD:refs/heads/main
+          echo 'Catalog committed and pushed.' >> "$GITHUB_STEP_SUMMARY"
+      - name: Report source health separately from publication
+        if: always() && !cancelled()
+        env:
+          PLAY: ${{ steps.play.outcome }}
+          MIRROR: ${{ steps.mirror.outcome }}
+          EXPORT: ${{ steps.catalog.outcome }}
+          SCOPE: ${{ github.event_name == 'workflow_dispatch' && inputs.scope || 'full' }}
+          DEGRADED: ${{ steps.catalog.outputs.degraded }}
+        run: |
+          printf '%s\n' "Public discovery: $PLAY; private mirror: $MIRROR; catalog export: $EXPORT; fallback/degraded: ${DEGRADED:-unknown}." >> "$GITHUB_STEP_SUMMARY"
+          if [[ "$SCOPE" == public-only ]]; then
+            [[ "$MIRROR" == skipped ]] || exit 1
+            [[ "$DEGRADED" != true ]] || echo "::warning::Public export used a fallback; no private jobs requested."
+            [[ "$PLAY" == success && "$EXPORT" == success ]]
+            exit $?
+          fi
+          if [[ "$PLAY" != success || "$MIRROR" != success || "$EXPORT" != success || "$DEGRADED" != false ]]; then
+            echo "::warning::At least one catalog source is unavailable. Check the summary for the publication outcome."
+            exit 1
+          fi
+
+  feeds:
+    name: Private feed / ${{ matrix.feed }}
+    needs: test
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || inputs.scope == 'full')
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        feed: [reviews, voided-purchases, inappproducts, vitals]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24'
+      - name: Run one isolated feed
+        env:
+          FEED: ${{ matrix.feed }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_SECRET_KEY }}
+          GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
+          REVIEW_IMPORT_VERIFIED: ${{ vars.REVIEW_IMPORT_VERIFIED }}
+        run: node tools/scheduled-feed.js "$FEED"
+
+  held:
+    name: Feeds intentionally held (no external calls)
+    needs: test
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || inputs.scope == 'full')
+    runs-on: ubuntu-latest
+    permissions: {}
+    timeout-minutes: 2
+    steps:
+      - run: |
+          echo 'Not synced: tracks and localized listings require a temporary Google Play edit that can invalidate another edit. Conversion-rate metrics have no verified Reporting API endpoint. No calls or writes were made for these three feeds.' >> "$GITHUB_STEP_SUMMARY"

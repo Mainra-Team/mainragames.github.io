@@ -16,8 +16,8 @@ npm install
 
 ## Metode yang Tersedia
 
-### Metode 1: Google Play Scraper (default, dipakai CI) ⭐
-Menggunakan library `google-play-scraper`. **Ini jalur default:** workflow `scheduled-sync.yml` menjalankan `npm run update-games`.
+### Metode 1: Google Play Scraper (manual)
+Perintah manual ini membangun ulang JSON dari hasil scrape. Workflow terjadwal memakai jalur konservatif terpisah di `scheduled-catalog.js` agar data kurasi tidak tertimpa.
 
 ```bash
 npm run update-games
@@ -25,7 +25,7 @@ npm run update-games
 
 **Keuntungan:**
 - Ringan (tanpa membuka browser) dan cepat
-- Jalur yang benar-benar dipakai CI, jadi selalu teruji terjadwal
+- Menggunakan library yang sama dengan tahap discovery CI
 
 **Kekurangan:**
 - Bergantung pada library pihak ketiga yang bisa berubah sewaktu-waktu
@@ -75,34 +75,7 @@ npm run update-games:puppeteer
 ```
 
 ### Otomatis dengan GitHub Actions
-Workflow-nya **sudah ada** di `.github/workflows/scheduled-sync.yml` — tidak perlu membuat file baru. Ringkasan alurnya:
-
-```yaml
-on:
-  schedule:
-    - cron: '0 0,12 * * *' # 00:00 & 12:00 UTC (07:00 & 19:00 WIB)
-  workflow_dispatch:
-
-jobs:
-  test:
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '20'
-      - run: npm ci
-        working-directory: tools
-      - run: npm test
-        working-directory: tools
-
-  sync:
-    needs: test
-    steps:
-      - run: npm run update-games   # jalur google-play-scraper (fallback otomatis ke Puppeteer)
-        working-directory: tools
-      # dilanjutkan sync Supabase, review, tracks, voided purchases, IAP, listings, vitals, conversions,
-      # lalu rebuild games-data.json dan commit bila berubah.
-```
+Lihat [SCHEDULED-SYNC.md](SCHEDULED-SYNC.md). Pada PR hanya test yang dijalankan. Pengujian manual default adalah **public-only**, tanpa akses layanan privat dan tanpa push. Workflow terjadwal memisahkan ekspor katalog, mirror insert-only, dan masing-masing feed. Jangan memakai manual rebuild sebagai pengganti jalur aman tersebut.
 
 ### Otomatis dengan Cron (Local/Server)
 Tambahkan ke crontab:
@@ -163,13 +136,13 @@ Selain script update game, folder `tools/` memuat script sync berikut (semua dap
 | `update-games:alternative` | `update-games-alternative.js` | Scraping via RapidAPI (berbayar, butuh `RAPIDAPI_KEY`) |
 | `sync-supabase` | `sync-supabase.js` | Mirror JSON → Supabase (insert-only, aman untuk edit admin) |
 | `pull-supabase` | `pull-supabase.js` | Bangun ulang `Assets/data/games-data.json` dari Supabase |
-| `sync-reviews` | `sync-playstore-reviews.js` | Tarik review Play Store & posting balasan admin |
-| `sync-tracks` | `sync-playstore-tracks.js` | Track rilis, staged rollout, dan changelog resmi |
+| `sync-reviews` | `sync-playstore-reviews.js` | Import ulasan saja, tidak mengirim draft |
+| `sync-tracks` | `sync-playstore-tracks.js` | Ditahan dari jadwal: API memerlukan edit sementara |
 | `sync-voided-purchases` | `sync-playstore-voided-purchases.js` | Riwayat voided purchases, refund abuse, fraud/chargeback |
-| `sync-inappproducts` | `sync-playstore-inappproducts.js` | Katalog SKU In-App Products (IAP) & harga lokal |
-| `sync-listings` | `sync-playstore-listings.js` | Store listings multi-bahasa |
+| `sync-inappproducts` | `sync-playstore-inappproducts.js` | Produk in-app legacy saja (bukan unified product/subscription catalog) |
+| `sync-listings` | `sync-playstore-listings.js` | Ditahan dari jadwal: untuk operasi manual yang diotorisasi secara khusus |
 | `sync-vitals` | `sync-playstore-vitals.js` | Metrik Android Vitals (crash rate & ANR rate) |
-| `sync-conversions` | `sync-playstore-conversions.js` | Funnel konversi store listing (visitors, acquisitions, conversion rate) |
+| `sync-conversions` | `sync-playstore-conversions.js` | Ditahan: belum ada endpoint Reporting API yang terverifikasi |
 | `test` | `node --test tests/*.test.mjs` | Jalankan suite pengujian (lihat bawah) |
 
 Helper murni yang dipakai ulang script di atas dan oleh test ada di file `*-utils.js` (mis. `game-data-utils.js`, `http-utils.js`, `conversion-utils.js`, `purchase-verifier-utils.js`).
@@ -182,7 +155,7 @@ npm install   # atau npm ci
 npm test
 ```
 
-`npm test` menjalankan **38 test** di `tools/tests/*.test.mjs` (Node test runner bawaan, tanpa framework tambahan). Cakupannya meliputi mapping/parsing tiap sumber data Play (review, tracks, voided purchases, IAP, listings, vitals, conversions), validasi form kontak, ketahanan sync, dan `security-invariants.test.mjs` yang menegakkan invariant keamanan: worker `process-review-queue` wajib punya gate autentikasi sebelum membuat service-role client, daftar kunci Gemini tidak boleh mengirim kunci mentah ke response, `verify-purchase` harus fail-closed tanpa `IAP_VERIFY_SECRET`, dan migrasi `0025` harus mencabut EXECUTE fungsi pgmq dari `anon`/`authenticated` serta mem-pin `search_path`.
+`npm test` memeriksa kontrak API, isolasi feed, jalur offline, data kurasi, status kegagalan, dan batas keamanan. Worker antrean tidak boleh menyentuh database atau Google untuk permintaan apa pun; tidak ada operasi kirim balasan nyata dalam pengujian.
 
 ## Troubleshooting
 
