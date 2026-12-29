@@ -15,17 +15,43 @@ const exists = (rel) => existsSync(path.join(repo, rel));
 
 const HARDENING_MIGRATION = 'supabase/migrations/0025_harden_review_queue_and_contact.sql';
 
-test('process-review-queue authenticates the caller before building a service-role client', () => {
+test('retired review worker is inert for all callers, including former trusted cron/admin', async () => {
   const fn = src('supabase/functions/process-review-queue/index.ts');
+  const { runInNewContext } = await import('node:vm');
+  let handler;
+  const deny = () => { throw new Error('Retired worker must never access credentials, network, or database'); };
+  runInNewContext(fn.replace('(req: Request)', '(req)'), {
+    Deno: { serve: h => { handler = h; }, env: { get: deny } },
+    fetch: deny, Response,
+  });
+  for (const method of ['GET', 'POST', 'DELETE']) {
+    const res = handler(new Request('https://example.invalid', {
+      method, headers: { Authorization: 'Bearer admin', 'x-worker-secret': 'old-secret' }
+    }));
+    assert.equal(res.status, 410);
+    assert.equal((await res.json()).processed, 0);
+  }
+  assert.equal(handler(new Request('https://example.invalid', {method:'OPTIONS'})).status, 204);
+});
 
-  assert.match(fn, /x-worker-secret/, 'worker secret header must be accepted from the pg_net trigger');
-  assert.match(fn, /return json\(401/, 'unauthenticated callers must be rejected with 401');
+test('review import does not publish; only explicit authenticated single-review action can publish', () => {
+  const node = src('tools/sync-playstore-reviews.js');
+  const edge = src('supabase/functions/sync-reviews/index.ts');
+  assert.doesNotMatch(node, /reviews\/.*:reply|const pending = /);
+  assert.equal((edge.match(/:reply/g) || []).length, 1);
+  assert.ok(edge.indexOf('await requireAdmin(req)') < edge.indexOf('if (body.action === "reply")'));
+  assert.ok(edge.indexOf('if (body.action === "reply")') < edge.indexOf(':reply'));
+  assert.match(edge, /posted: 0/);
+  assert.match(edge, /\.is\("reply_timestamp", null\)/);
+  assert.match(edge, /ignoreDuplicates: true/);
+});
 
-  const guardAt = fn.search(/const auth = await authorize\(|await authorize\(req/);
-  const clientAt = fn.indexOf('createClient(supabaseUrl, serviceKey');
-  assert.ok(guardAt !== -1, 'handler must call an authorize() guard');
-  assert.ok(clientAt !== -1, 'handler still builds a service-role client');
-  assert.ok(guardAt < clientAt, 'authorization must happen before the service-role client is used');
+test('retirement migration disables only the former automation and preserves its queued records', () => {
+  const sql = src('supabase/migrations/0026_retire_automatic_review_publication.sql');
+  assert.match(sql, /DROP TRIGGER IF EXISTS trg_enqueue_5star_review ON public\.game_reviews/);
+  assert.match(sql, /WHERE jobname = 'process-5star-reviews-queue'/);
+  assert.match(sql, /AND command = 'SELECT public\.trigger_process_review_queue\(\);'/);
+  assert.doesNotMatch(sql, /pgmq\.(delete|archive|purge|drop_queue)|TRUNCATE|DELETE FROM/i);
 });
 
 test('the Gemini key listing never spreads the raw key into the response', () => {
@@ -96,4 +122,56 @@ test('the public contact form is rate-limited and cannot backdate itself', () =>
   assert.match(sql, /before insert on public\.contact_messages/, 'a BEFORE INSERT guard is required');
   assert.match(sql, /new\.created_at := now\(\)/, 'created_at must be assigned server-side');
   assert.match(sql, /interval '1 hour'/, 'a per-email hourly cap is required');
+});
+
+test('sync-reviews rejects malformed, unknown, and non-POST requests before auth/client/network', async () => {
+  const edge = src('supabase/functions/sync-reviews/index.ts');
+  const start = edge.indexOf('Deno.serve(async (req: Request) => {');
+  const end = edge.indexOf('  const { admin, message } = await requireAdmin(req);',start);
+  assert.ok(start >= 0 && end > start);
+  const { runInNewContext } = await import('node:vm');
+  let handler;
+  // Run production pre-auth handler body, replacing only the auth boundary
+  // with a sentinel: valid dashboard requests may reach it, invalid ones may not.
+  runInNewContext(edge.slice(start,end).replace('(req: Request)','(req)') +
+    'return json(418, { message: "auth boundary" }); });', {
+      Deno: { serve: h => { handler=h; } }, Response, CORS_HEADERS:{},
+      json: (status,obj) => Response.json(obj,{status}),
+    });
+  for (const [method,body,expected] of [
+    ['GET',undefined,405], ['PUT','{}',405],
+    ['OPTIONS',undefined,200], ['POST',undefined,400], ['POST','{',400],
+    ['POST','null',400], ['POST','[]',400], ['POST','{"action":"postPending"}',400],
+    ['POST','{"action":null}',400], ['POST','{"appId":22}',400],
+    ['POST','{"appId":"../review"}',400],
+    ['POST','{"action":"reply","appId":"com.app.test","reviewId":"abc","replyText":""}',400],
+    ['POST','{}',418], ['POST','{"appId":"com.app.test"}',418],
+    ['POST','{"action":"import"}',418],
+    ['POST','{"action":"reply","appId":"com.app.test","reviewId":"abc","replyText":"Reviewed draft"}',418],
+  ]) {
+    const res=await handler(new Request('https://example.invalid',{method,body}));
+    assert.equal(res.status,expected,method+' '+body);
+  }
+});
+
+test('Edge API listing rejects repeated tokens and malformed payload without reading response errors', async () => {
+  const edge = src('supabase/functions/sync-reviews/index.ts');
+  const start=edge.indexOf('async function listApiReviews(');
+  const end=edge.indexOf('async function listScrapedReviews(',start);
+  assert.ok(start>=0 && end>start);
+  const { runInNewContext }=await import('node:vm');
+  let calls=0;
+  let reply=()=>({tokenPagination:{nextPageToken:'same'}});
+  const ctx={API:'https://example.invalid',URLSearchParams,fetch:async()=>{calls++;return Response.json(reply());}};
+  const list=runInNewContext(edge.slice(start,end).replace('token: string','token').replace('packageName: string','packageName').replace('const out: any[]','const out')+'; listApiReviews',ctx);
+  await assert.rejects(list('fixture','com.app.test'),/pagination repeated/);
+  assert.equal(calls,2);
+  calls=0;
+  reply=()=>({tokenPagination:{nextPageToken:'page-'+calls}});
+  await assert.rejects(list('fixture','com.app.test'),/pagination limit/);
+  assert.equal(calls,12);
+  reply=()=>({reviews:[{}]});
+  await assert.rejects(list('fixture','com.app.test'),/Invalid review identity/);
+  reply=()=>({});
+  assert.equal((await list('fixture','com.app.test')).length,0);
 });

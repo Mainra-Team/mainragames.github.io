@@ -1,5 +1,5 @@
 /**
- * Google Play Tracks & Staged Rollout ⇄ Supabase sync
+ * Google Play Tracks & Staged Rollout ? Supabase sync
  * Can be run manually or in GitHub Actions.
  *
  * Env vars:
@@ -10,13 +10,13 @@
  */
 const crypto = require('crypto');
 const { parseTrackReleases } = require('./tracks-utils.js');
-const { createSyncTally } = require('./http-utils.js');
+const { createSyncTally, assertOkResponse, assertGamePatch, requirePackageList, readGooglePages, SafeSyncError, safeFailure, parseServiceAccount } = require('./http-utils.js');
 
 const API = 'https://androidpublisher.googleapis.com/androidpublisher/v3';
 
 function need(name) {
     const v = (process.env[name] || '').trim();
-    if (!v) throw new Error(`Missing env var ${name}`);
+    if (!v) throw new SafeSyncError(`Missing env var ${name}`);
     return v;
 }
 
@@ -42,12 +42,15 @@ async function getAccessToken(sa) {
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
         body: new URLSearchParams({ grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer', assertion: jwt })
     });
-    if (!res.ok) throw new Error(`Token exchange failed: ${res.status} ${await res.text()}`);
+    await assertOkResponse(res, 'Token exchange');
     const tok = await res.json();
+    if (!tok?.access_token || typeof tok.access_token !== 'string') throw new SafeSyncError('Google token response missing access_token');
     return tok.access_token;
 }
 
-async function fetchTracksForApp(token, packageName) {
+async function fetchTracksForApp(token, packageName, allowTemporaryEdit = false) {
+    if (!allowTemporaryEdit || process.env.GITHUB_ACTIONS === 'true') throw new SafeSyncError('Temporary Google Play edits require explicit manual authorization');
+    requirePackageList([packageName]);
     const editRes = await fetch(`${API}/applications/${packageName}/edits`, {
         method: 'POST',
         headers: {
@@ -55,12 +58,10 @@ async function fetchTracksForApp(token, packageName) {
             'Content-Type': 'application/json'
         }
     });
-    if (!editRes.ok) {
-        const err = await editRes.text();
-        throw new Error(`Failed to create edit for ${packageName}: HTTP ${editRes.status} ${err}`);
-    }
+    await assertOkResponse(editRes, 'Create temporary Play edit');
     const editData = await editRes.json();
     const editId = editData.id;
+    if (typeof editId !== 'string' || !/^[A-Za-z0-9_-]+$/.test(editId)) throw new SafeSyncError('Invalid Play edit ID');
 
     try {
         const tracksRes = await fetch(`${API}/applications/${packageName}/edits/${editId}/tracks`, {
@@ -68,40 +69,34 @@ async function fetchTracksForApp(token, packageName) {
                 Authorization: `Bearer ${token}`
             }
         });
-        if (!tracksRes.ok) {
-            const err = await tracksRes.text();
-            throw new Error(`Failed to fetch tracks for ${packageName}: HTTP ${tracksRes.status} ${err}`);
-        }
+        await assertOkResponse(tracksRes, 'Fetch tracks');
         const rawTracks = await tracksRes.json();
+        if (!Array.isArray(rawTracks?.tracks) || !rawTracks.tracks.length ||
+            rawTracks.tracks.some(track => !track?.track ||
+                (track.releases !== undefined && !Array.isArray(track.releases)))) {
+            throw new SafeSyncError('Missing or malformed tracks; preserving previous CMS state');
+        }
         return parseTrackReleases(rawTracks);
     } finally {
-        try {
-            await fetch(`${API}/applications/${packageName}/edits/${editId}`, {
-                method: 'DELETE',
-                headers: { Authorization: `Bearer ${token}` }
-            });
-        } catch (_e) {
-            // Ignore cleanup errors
-        }
+        const cleanup = await fetch(`${API}/applications/${packageName}/edits/${editId}`, {
+            method: 'DELETE',
+            headers: { Authorization: `Bearer ${token}` }
+        });
+        await assertOkResponse(cleanup, 'Delete temporary Play edit');
     }
 }
 
 async function run() {
+    // Creating an edit invalidates any other active edit by this Google identity.
+    // Never enable this on a schedule: use a dedicated idle service account and explicit approval.
+    if (!process.argv.includes('--allow-temporary-play-edit') || process.env.GITHUB_ACTIONS === 'true') {
+        throw new SafeSyncError('HELD: tracks require an explicitly authorized temporary edit outside CI');
+    }
     const supabaseUrl = need('SUPABASE_URL').replace(/\/$/, '');
     const supabaseKey = need('SUPABASE_SECRET_KEY');
-    const saRaw = process.env.GOOGLE_SERVICE_ACCOUNT_JSON;
+    const saRaw = need('GOOGLE_SERVICE_ACCOUNT_JSON');
 
-    if (!saRaw) {
-        console.log('[sync-tracks] GOOGLE_SERVICE_ACCOUNT_JSON not provided. Skipping track sync.');
-        return;
-    }
-
-    let sa;
-    try {
-        sa = JSON.parse(saRaw);
-    } catch (e) {
-        throw new Error(`Invalid GOOGLE_SERVICE_ACCOUNT_JSON: ${e.message}`);
-    }
+    const sa = parseServiceAccount(saRaw);
 
     console.log('[sync-tracks] Authenticating with Google Play Developer API...');
     const token = await getAccessToken(sa);
@@ -118,11 +113,12 @@ async function run() {
                 Authorization: `Bearer ${supabaseKey}`
             }
         });
-        if (!gRes.ok) throw new Error(`Failed to fetch games from Supabase: ${gRes.status} ${await gRes.text()}`);
+        await assertOkResponse(gRes, 'Fetch games from Supabase');
         const games = await gRes.json();
         packages = [...new Set(games.map(g => g.appId || g.id).filter(Boolean))];
     }
 
+    packages = requirePackageList(packages);
     console.log(`[sync-tracks] Found ${packages.length} game(s) to inspect tracks: ${packages.join(', ')}`);
 
     const tally = createSyncTally('sync-tracks');
@@ -130,7 +126,7 @@ async function run() {
         tally.attempt();
         try {
             console.log(`[sync-tracks] Inspecting tracks for ${pkg}...`);
-            const tracks = await fetchTracksForApp(token, pkg);
+            const tracks = await fetchTracksForApp(token, pkg, true);
             const prodTrack = tracks.production || {};
             const prodRel = prodTrack.currentRelease || {};
 
@@ -153,18 +149,15 @@ async function run() {
                     apikey: supabaseKey,
                     Authorization: `Bearer ${supabaseKey}`,
                     'Content-Type': 'application/json',
-                    Prefer: 'return=minimal'
+                    Prefer: 'return=representation'
                 },
                 body: JSON.stringify(updatePayload)
             });
 
-            if (!patchRes.ok) {
-                console.error(`[sync-tracks] Failed to update DB for ${pkg}: HTTP ${patchRes.status} ${await patchRes.text()}`);
-            } else {
-                console.log(`[sync-tracks] ✓ Updated ${pkg}: Track status=${prodRel.status || 'none'}, Version=${prodRel.name || prodRel.versionCode || 'unknown'}, Rollout=${prodRel.rolloutPercentage ?? 100}%`);
-            }
+            await assertGamePatch(patchRes, pkg);
+            console.log(`[sync-tracks] Updated track snapshot for ${pkg}`);
         } catch (err) {
-            console.error(`[sync-tracks] Error processing ${pkg}:`, err.message || err);
+            console.error(`[sync-tracks] Error processing ${pkg}:`, safeFailure(err));
             tally.failure();
         }
     }
@@ -177,11 +170,11 @@ async function run() {
 
 if (require.main === module) {
     run().catch(err => {
-        console.error('[sync-tracks] Fatal:', err);
+        console.error('[sync-tracks] Fatal:', safeFailure(err));
         process.exit(1);
     });
 }
 
 module.exports = {
-    fetchTracksForApp
+    fetchTracksForApp, run
 };

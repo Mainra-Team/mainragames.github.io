@@ -1,5 +1,5 @@
 /**
- * Google Play Store Listings (edits.listings) ⇄ Supabase sync
+ * Google Play Store Listings (edits.listings) ? Supabase sync
  * Can be run manually or via GitHub Actions.
  *
  * Env vars:
@@ -10,11 +10,11 @@
  */
 const crypto = require('crypto');
 const { parseStoreListingsResponse, mergeListingIntoGame } = require('./store-listings-utils');
-const { createSyncTally } = require('./http-utils.js');
+const { createSyncTally, assertOkResponse, assertGamePatch, requirePackageList, readGooglePages, SafeSyncError, safeFailure, parseServiceAccount } = require('./http-utils.js');
 
 function need(name) {
     const v = (process.env[name] || '').trim();
-    if (!v) throw new Error(`Missing env var ${name}`);
+    if (!v) throw new SafeSyncError(`Missing env var ${name}`);
     return v;
 }
 
@@ -40,8 +40,9 @@ async function getAccessToken(sa) {
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
         body: new URLSearchParams({ grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer', assertion: jwt })
     });
-    if (!res.ok) throw new Error(`Token exchange failed: ${res.status} ${await res.text()}`);
+    await assertOkResponse(res, 'Token exchange');
     const tok = await res.json();
+    if (!tok?.access_token || typeof tok.access_token !== 'string') throw new SafeSyncError('Google token response missing access_token');
     return tok.access_token;
 }
 
@@ -50,32 +51,35 @@ async function createEdit(token, packageName) {
         method: 'POST',
         headers: { Authorization: `Bearer ${token}` }
     });
-    if (!res.ok) throw new Error(`Create edit failed (${res.status}): ${await res.text()}`);
+    await assertOkResponse(res, 'Create temporary Play edit');
     const data = await res.json();
+    if (typeof data.id !== 'string' || !/^[A-Za-z0-9_-]+$/.test(data.id)) throw new SafeSyncError('Invalid Play edit ID');
     return data.id;
 }
 
 async function deleteEdit(token, packageName, editId) {
-    try {
-        await fetch(`https://androidpublisher.googleapis.com/androidpublisher/v3/applications/${packageName}/edits/${editId}`, {
-            method: 'DELETE',
-            headers: { Authorization: `Bearer ${token}` }
-        });
-    } catch (_) {}
+    const res = await fetch(`https://androidpublisher.googleapis.com/androidpublisher/v3/applications/${packageName}/edits/${editId}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${token}` }
+    });
+    await assertOkResponse(res, 'Delete temporary Play edit');
 }
 
 async function fetchListings(token, packageName, editId) {
     const url = `https://androidpublisher.googleapis.com/androidpublisher/v3/applications/${packageName}/edits/${editId}/listings`;
     const res = await fetch(url, { headers: { Authorization: `Bearer ${token}` } });
-    if (!res.ok) throw new Error(`Fetch listings failed (${res.status}): ${await res.text()}`);
+    await assertOkResponse(res, 'Fetch listings');
     return await res.json();
 }
 
 async function main() {
+    if (!process.argv.includes('--allow-temporary-play-edit') || process.env.GITHUB_ACTIONS === 'true') {
+        throw new SafeSyncError('HELD: listings require an explicitly authorized temporary edit outside CI');
+    }
     const url = need('SUPABASE_URL');
     const key = need('SUPABASE_SECRET_KEY');
     const saRaw = need('GOOGLE_SERVICE_ACCOUNT_JSON');
-    const sa = JSON.parse(saRaw);
+    const sa = parseServiceAccount(saRaw);
 
     console.log('Authenticating with Google Play Developer API (Store Listings)...');
     const token = await getAccessToken(sa);
@@ -87,11 +91,12 @@ async function main() {
         const res = await fetch(`${url}/rest/v1/games?select=id,appId`, {
             headers: { apikey: key, Authorization: `Bearer ${key}` }
         });
-        if (!res.ok) throw new Error(`Fetch games failed: ${res.status} ${await res.text()}`);
+        await assertOkResponse(res, 'Fetch games');
         const rows = await res.json();
         packages = [...new Set(rows.map(g => g.appId || g.id).filter(Boolean))];
     }
 
+    packages = requirePackageList(packages);
     console.log(`Pulling store listings for ${packages.length} package(s)...`);
     let totalSynced = 0;
 
@@ -99,9 +104,15 @@ async function main() {
     for (const pkg of packages) {
         tally.attempt();
         let editId = null;
+        let failed = false;
         try {
             editId = await createEdit(token, pkg);
             const rawResponse = await fetchListings(token, pkg, editId);
+            if (!Array.isArray(rawResponse?.listings) || !rawResponse.listings.length ||
+                rawResponse.listings.some(item => !item?.language || !item.title ||
+                    typeof item.shortDescription !== 'string' || typeof item.fullDescription !== 'string')) {
+                throw new SafeSyncError('Missing or malformed listings; preserving previous CMS state');
+            }
             const listings = parseStoreListingsResponse(rawResponse, pkg);
             console.log(`  -> found ${listings.length} locale(s) for ${pkg}`);
 
@@ -116,27 +127,32 @@ async function main() {
                     },
                     body: JSON.stringify(listings)
                 });
-                if (!upsertRes.ok) {
-                    console.error(`  -> DB upsert listings failed: ${upsertRes.status} ${await upsertRes.text()}`);
-                } else {
-                    totalSynced += listings.length;
-                    const merged = mergeListingIntoGame(listings, 'id-ID');
-                    await fetch(`${url}/rest/v1/games?id=eq.${pkg}`, {
-                        method: 'PATCH',
-                        headers: {
-                            apikey: key,
-                            Authorization: `Bearer ${key}`,
-                            'Content-Type': 'application/json'
-                        },
-                        body: JSON.stringify(merged)
-                    });
-                }
+                await assertOkResponse(upsertRes, 'store listings upsert');
+                const merged = mergeListingIntoGame(listings, 'id-ID');
+                // The catalog title/description/video are CMS editorial fields.
+                // Update only the dedicated Play metadata mirror.
+                const patchRes = await fetch(`${url}/rest/v1/games?id=eq.${encodeURIComponent(pkg)}`, {
+                    method: 'PATCH',
+                    headers: {
+                        apikey: key,
+                        Authorization: `Bearer ${key}`,
+                        'Content-Type': 'application/json',
+                        Prefer: 'return=representation'
+                    },
+                    body: JSON.stringify({ store_listings: merged.store_listings })
+                });
+                await assertGamePatch(patchRes, pkg);
+                totalSynced += listings.length;
             }
         } catch (err) {
-            console.warn(`  -> skipped/error for ${pkg}: ${err.message}`);
-            tally.failure();
+            console.warn(`  -> skipped/error for ${pkg}: ${safeFailure(err)}`);
+            failed = true;
         } finally {
-            if (editId) await deleteEdit(token, pkg, editId);
+            if (editId) {
+                try { await deleteEdit(token, pkg, editId); }
+                catch (err) { console.error(safeFailure(err)); failed = true; }
+            }
+            if (failed) tally.failure();
         }
     }
 
@@ -149,7 +165,9 @@ async function main() {
 
 if (require.main === module) {
     main().catch(err => {
-        console.error('Fatal error in sync-playstore-listings:', err);
+        console.error('Fatal error in sync-playstore-listings:', safeFailure(err));
         process.exit(1);
     });
 }
+
+module.exports = { main };

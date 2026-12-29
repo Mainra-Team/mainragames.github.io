@@ -1,5 +1,5 @@
 /**
- * Google Play In-App Products ⇄ Supabase sync
+ * Google Play legacy InAppProducts catalog ? Supabase sync
  * Can be run manually or via GitHub Actions.
  *
  * Env vars:
@@ -10,11 +10,11 @@
  */
 const crypto = require('crypto');
 const { mapInAppProduct, summarizeInAppProducts } = require('./inappproducts-utils');
-const { createSyncTally } = require('./http-utils.js');
+const { createSyncTally, assertOkResponse, assertGamePatch, requirePackageList, readGooglePages, SafeSyncError, safeFailure, parseServiceAccount } = require('./http-utils.js');
 
 function need(name) {
     const v = (process.env[name] || '').trim();
-    if (!v) throw new Error(`Missing env var ${name}`);
+    if (!v) throw new SafeSyncError(`Missing env var ${name}`);
     return v;
 }
 
@@ -40,30 +40,30 @@ async function getAccessToken(sa) {
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
         body: new URLSearchParams({ grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer', assertion: jwt })
     });
-    if (!res.ok) throw new Error(`Token exchange failed: ${res.status} ${await res.text()}`);
+    await assertOkResponse(res, 'Token exchange');
     const tok = await res.json();
+    if (!tok?.access_token || typeof tok.access_token !== 'string') throw new SafeSyncError('Google token response missing access_token');
     return tok.access_token;
 }
 
 async function fetchInAppProducts(token, packageName) {
     const url = `https://androidpublisher.googleapis.com/androidpublisher/v3/applications/${packageName}/inappproducts?maxResults=100`;
-    const res = await fetch(url, {
-        headers: { Authorization: `Bearer ${token}` }
-    });
-    if (!res.ok) {
-        const errTxt = await res.text();
-        throw new Error(`Google API ${packageName} error (${res.status}): ${errTxt}`);
+    const items = await readGooglePages(url, token, 'inappproduct', 'inappproducts');
+    const ids = new Set();
+    for (const raw of items) {
+        if (!raw?.sku || typeof raw.sku !== 'string' || (raw.packageName && raw.packageName !== packageName) || ids.has(raw.sku)) {
+            throw new SafeSyncError('Invalid or duplicate sku in inappproducts response; no rows written');
+        }
+        ids.add(raw.sku);
     }
-    const data = await res.json();
-    const items = (data && data.inappproduct) || [];
-    return items.map(raw => mapInAppProduct(raw, packageName)).filter(Boolean);
+    return items.map(raw => mapInAppProduct(raw, packageName));
 }
 
 async function main() {
     const url = need('SUPABASE_URL');
     const key = need('SUPABASE_SECRET_KEY');
     const saRaw = need('GOOGLE_SERVICE_ACCOUNT_JSON');
-    const sa = JSON.parse(saRaw);
+    const sa = parseServiceAccount(saRaw);
 
     console.log('Authenticating with Google Play Developer API (In-App Products)...');
     const token = await getAccessToken(sa);
@@ -75,12 +75,13 @@ async function main() {
         const res = await fetch(`${url}/rest/v1/games?select=id,appId`, {
             headers: { apikey: key, Authorization: `Bearer ${key}` }
         });
-        if (!res.ok) throw new Error(`Fetch games failed: ${res.status} ${await res.text()}`);
+        await assertOkResponse(res, 'Fetch games');
         const rows = await res.json();
         packages = [...new Set(rows.map(g => g.appId || g.id).filter(Boolean))];
     }
 
-    console.log(`Checking in-app products for ${packages.length} package(s)...`);
+    packages = requirePackageList(packages);
+    console.log(`Checking legacy InAppProducts (not the modern subscriptions/one-time-product catalogs) for ${packages.length} package(s)...`);
     const allProducts = [];
 
     const tally = createSyncTally('sync-inappproducts');
@@ -105,15 +106,12 @@ async function main() {
                     },
                     body: JSON.stringify(rows)
                 });
-                if (!upsertRes.ok) {
-                    console.error(`  -> DB upsert failed: ${upsertRes.status} ${await upsertRes.text()}`);
-                } else {
-                    console.log(`  -> synced ${products.length} product(s) to DB`);
-                    allProducts.push(...products);
-                }
+                await assertOkResponse(upsertRes, 'Supabase upsert');
+                console.log(`  -> synced ${products.length} product(s) to DB`);
+                allProducts.push(...products);
             }
         } catch (err) {
-            console.warn(`  -> skipped/error for ${pkg}: ${err.message}`);
+            console.warn(`  -> skipped/error for ${pkg}: ${safeFailure(err)}`);
             tally.failure();
         }
     }
@@ -131,7 +129,9 @@ async function main() {
 
 if (require.main === module) {
     main().catch(err => {
-        console.error('Fatal error in sync-playstore-inappproducts:', err);
+        console.error('Fatal error in sync-playstore-inappproducts:', safeFailure(err));
         process.exit(1);
     });
 }
+
+module.exports = { main, fetchInAppProducts };
