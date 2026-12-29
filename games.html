@@ -2,6 +2,7 @@
 <html lang="id">
 <head>
     <meta charset="UTF-8">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-lacicOMJChMeOzsjibud1jECjIVvLEsFooPuK5I4VQ8=' 'sha256-EtH/zTgkMs65rMjFDAYi3jBiuAoSdL0vmV7yZhOPnJ4='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://play-lh.googleusercontent.com; font-src 'self' data:; media-src 'self' blob:; connect-src 'self' https://kkohnouumrfyurrsgluv.supabase.co; frame-src 'none'; object-src 'none'; base-uri 'self'; form-action 'none'">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta http-equiv="X-Content-Type-Options" content="nosniff">
     <meta name="referrer" content="strict-origin-when-cross-origin">
@@ -63,9 +64,7 @@
     <link rel="stylesheet" href="Assets/css/mainra.css?v=3.4">
 
     <!-- Supabase CMS client (public site reads games live; falls back to games-data.json) -->
-    <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.min.js" defer></script>
-    <script src="Assets/js/supabase-config.js"></script>
-    <script src="Assets/js/supabase-client.js" defer></script>
+    <script src="Assets/js/supabase-config.js?v=candidate-prod-1"></script>
 </head>
 <body class="page-games">
 <!-- Header -->
@@ -227,9 +226,10 @@
         </div>
     </div>
 </footer>
-<script src="Assets/js/games-loader.js?v=3.3"></script>
+<script src="Assets/js/public-catalog.js?v=candidate-prod-1"></script>
+<script src="Assets/js/games-loader.js?v=candidate-prod-1"></script>
 <script src="Assets/js/nav.js?v=3.0"></script>
-<script src="Assets/js/contact-validation.js?v=1.0"></script>
-<script src="Assets/js/site.js?v=3.1"></script>
+<script src="Assets/js/contact-validation.js?v=candidate-prod-1"></script>
+<script src="Assets/js/site.js?v=candidate-prod-1"></script>
 </body>
 </html>
